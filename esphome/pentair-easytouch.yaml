@@ -1,0 +1,289 @@
+# Board: Generic ESP32 Board (Generic)
+# Definition: definitions/boards/generic-esp32/manifest.yaml
+
+esphome:
+  name: spa-controller
+  friendly_name: Spa controller
+
+esp32:
+  variant: esp32
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: "V7++S5AvDdp4O91N0BXmy7mTYJ/s5P4n4cDj7XO/NqE="
+  reboot_timeout: 5min
+  
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: Spa Controller Fallback Hotspot
+    password: "56PwS1aHUSOG"
+  reboot_timeout: 2min
+  
+captive_portal:
+  
+uart:
+  id: pentair_bus
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 9600
+  rx_buffer_size: 512
+  debug:
+    direction: RX
+    dummy_receiver: true
+    after:
+      timeout: 20ms
+    sequence:
+      - lambda: |-
+          static std::vector<uint8_t> buf;
+          static bool first = true, first_heat = true;
+          buf.insert(buf.end(), bytes.begin(), bytes.end());
+          size_t i = 0;
+          while (i + 6 <= buf.size()) {
+            if (buf[i] == 0xA5 && buf[i+2] == 0x0F && buf[i+3] == 0x10) {
+              uint8_t act = buf[i+4], len = buf[i+5];
+              size_t total = 6 + len + 2;
+              if ((act == 0x02 && len == 0x1D) || (act == 0x08 && len == 0x0D)) {
+                if (i + total > buf.size()) break;
+                uint16_t sum = 0;
+                for (size_t k = i; k < i + 6 + len; k++) sum += buf[k];
+                if (sum == ((buf[i+6+len] << 8) | buf[i+7+len])) {
+                  const uint8_t *d = &buf[i+6];
+                  if (act == 0x02) {
+                    bool spa = d[2] & 0x01, lights = d[2] & 0x04;
+                    id(circuits) = d[2];
+                    if (first || id(spa_switch).state != spa) id(spa_switch).publish_state(spa);
+                    if (first || id(lights_switch).state != lights) id(lights_switch).publish_state(lights);
+                    if (id(pool_temp).state != d[14]) id(pool_temp).publish_state(d[14]);
+                    if (id(spa_temp).state != d[15]) id(spa_temp).publish_state(d[15]);
+                    if (id(air_temp).state != d[18]) id(air_temp).publish_state(d[18]);
+                    first = false;
+                  } else {
+                    id(pool_sp) = d[3];
+                    id(spa_sp) = d[4];
+                    id(heat_modes) = d[5];
+                    id(heat_known) = true;
+                    bool ph = (d[5] & 0x03) != 0, sh = (d[5] & 0x0C) != 0;
+                    if (id(pool_setpoint).state != d[3]) id(pool_setpoint).publish_state(d[3]);
+                    if (id(spa_setpoint).state != d[4]) id(spa_setpoint).publish_state(d[4]);
+                    if (first_heat || id(pool_heater).state != ph) id(pool_heater).publish_state(ph);
+                    if (first_heat || id(spa_heater).state != sh) id(spa_heater).publish_state(sh);
+                    first_heat = false;
+                  }
+                  i += total;
+                  continue;
+                }
+              }
+            }
+            i++;
+          }
+          buf.erase(buf.begin(), buf.begin() + i);
+          if (buf.size() > 512) buf.clear();
+
+switch:
+  - platform: template
+    id: spa_switch
+    name: "Spa"
+    icon: mdi:hot-tub
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute:
+          id: set_circuit
+          circuit: 1
+          turn_on: true
+    turn_off_action:
+      - script.execute:
+          id: set_circuit
+          circuit: 1
+          turn_on: false
+  - platform: template
+    id: lights_switch
+    name: "Pool Lights"
+    icon: mdi:lightbulb
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute:
+          id: set_circuit
+          circuit: 3
+          turn_on: true
+    turn_off_action:
+      - script.execute:
+          id: set_circuit
+          circuit: 3
+          turn_on: false
+  - platform: template
+    id: pool_heater
+    name: "Pool Heater"
+    icon: mdi:fire
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return id(pool_sp);'
+          p_spa: !lambda 'return id(spa_sp);'
+          p_modes: !lambda 'return (id(heat_modes) & 0x0C) | 0x01;'
+    turn_off_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return id(pool_sp);'
+          p_spa: !lambda 'return id(spa_sp);'
+          p_modes: !lambda 'return id(heat_modes) & 0x0C;'
+  - platform: template
+    id: spa_heater
+    name: "Spa Heater"
+    icon: mdi:fire
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return id(pool_sp);'
+          p_spa: !lambda 'return id(spa_sp);'
+          p_modes: !lambda 'return (id(heat_modes) & 0x03) | 0x04;'
+    turn_off_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return id(pool_sp);'
+          p_spa: !lambda 'return id(spa_sp);'
+          p_modes: !lambda 'return id(heat_modes) & 0x03;'
+
+sensor:
+  - platform: template
+    id: pool_temp
+    name: "Pool Temperature"
+    unit_of_measurement: "°F"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    id: spa_temp
+    name: "Spa Temperature"
+    unit_of_measurement: "°F"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    id: air_temp
+    name: "Pool Air Temperature"
+    unit_of_measurement: "°F"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+
+globals:
+  - id: pool_sp
+    type: int
+  - id: spa_sp
+    type: int
+  - id: heat_modes
+    type: int
+  - id: heat_known
+    type: bool
+    initial_value: 'false'
+  - id: circuits
+    type: int
+    initial_value: '0'
+    
+script:
+  - id: request_heat
+    then:
+      - uart.write:
+          id: pentair_bus
+          data: [0xFF, 0x00, 0xFF, 0xA5, 0x01, 0x10, 0x21, 0xC8, 0x01, 0x00, 0x01, 0xA0]
+  - id: send_heat
+    mode: queued
+    parameters:
+      p_pool: int
+      p_spa: int
+      p_modes: int
+    then:
+      - lambda: |-
+          if (!id(heat_known)) {
+            ESP_LOGW("pentair", "Heat settings not read yet - not sending");
+            return;
+          }
+          std::vector<uint8_t> p = {0xA5, 0x01, 0x10, 0x21, 0x88, 0x04,
+            (uint8_t) p_pool, (uint8_t) p_spa, (uint8_t) p_modes, 0x00};
+          uint16_t s = 0;
+          for (auto b : p) s += b;
+          std::vector<uint8_t> out = {0xFF, 0x00, 0xFF};
+          out.insert(out.end(), p.begin(), p.end());
+          out.push_back(s >> 8);
+          out.push_back(s & 0xFF);
+          id(pentair_bus).write_array(out.data(), out.size());
+      - delay: 1500ms
+      - script.execute: request_heat
+  - id: set_circuit
+    mode: restart
+    parameters:
+      circuit: int
+      turn_on: bool
+    then:
+      - repeat:
+          count: 3
+          then:
+            - if:
+                condition:
+                  lambda: 'return (((id(circuits) >> (circuit - 1)) & 1) != 0) != turn_on;'
+                then:
+                  - lambda: |-
+                      uint8_t p[8] = {0xA5, 0x01, 0x10, 0x21, 0x86, 0x02,
+                                      (uint8_t) circuit, (uint8_t) (turn_on ? 1 : 0)};
+                      uint16_t s = 0;
+                      for (auto b : p) s += b;
+                      uint8_t out[13] = {0xFF, 0x00, 0xFF, p[0], p[1], p[2], p[3], p[4],
+                                         p[5], p[6], p[7], (uint8_t) (s >> 8), (uint8_t) (s & 0xFF)};
+                      id(pentair_bus).write_array(out, sizeof(out));
+                  - delay: 3s
+                    
+interval:
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(heat_known);'
+          then:
+            - script.execute: request_heat
+
+number:
+  - platform: template
+    id: pool_setpoint
+    name: "Pool Set Point"
+    unit_of_measurement: "°F"
+    device_class: temperature
+    min_value: 40
+    max_value: 104
+    lambda: 'return {};'
+    update_interval: never
+    step: 1
+    mode: box
+    set_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return (int) x;'
+          p_spa: !lambda 'return id(spa_sp);'
+          p_modes: !lambda 'return id(heat_modes);'
+  - platform: template
+    id: spa_setpoint
+    name: "Spa Set Point"
+    unit_of_measurement: "°F"
+    device_class: temperature
+    min_value: 40
+    max_value: 104
+    lambda: 'return {};'
+    update_interval: never
+    step: 1
+    mode: box
+    set_action:
+      - script.execute:
+          id: send_heat
+          p_pool: !lambda 'return id(pool_sp);'
+          p_spa: !lambda 'return (int) x;'
+          p_modes: !lambda 'return id(heat_modes);'

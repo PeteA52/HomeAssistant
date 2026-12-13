@@ -1,0 +1,244 @@
+## BASIC CONFIGURATION
+esphome:
+  name: samsung-minisplit
+  friendly_name: Mini-split
+
+# Select chipset and board configuration - in this case M5STACK
+esp32:
+  board: m5stack-atoms3
+  variant: esp32s3
+  framework:
+    type: arduino
+
+# [Optional] - Create web interface where you can control the AC from your web browser (without Home Assistant)
+#web_server:
+#  port: 80
+
+# Enable logging
+logger:
+  logs:
+    component: ERROR # Remove the "Your component takes to long to respond warning"
+
+# Enable native API for communication with Home Assistant, this can be removed if you do not plan to use it with Home Assistant
+api:
+  encryption:
+    key: !secret minisplit_api_key
+
+# Enable OTA firmware update, you will be able to upload the firmware over WiFi without connecting the device by cables
+ota:
+  platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+uart:
+  tx_pin: GPIO5
+  rx_pin: GPIO6
+  baud_rate: 9600
+  parity: EVEN
+
+## SAMSUNG AC CONFIGURATION
+
+# Import custom component from GitHub
+external_components:
+  - source: github://omerfaruk-aran/esphome_samsung_hvac_bus@main # Use @stable if you want a more stable experience, but note a lot of this example code breaks.
+    components: [samsung_ac]
+
+# Configuration of AC component
+samsung_ac:
+
+  # Enable 'debug_log_messages_on_change' to log sensor data changes within 120 seconds
+  # When set to true, this option logs the sensor data only when the value changes within a 120-second interval,
+  # reducing redundant log messages and focusing on real-time data changes.
+  debug_log_messages_on_change: true  # Enable log messages on change within 120 seconds
+  
+  # When enabled (set to true), this option will log the messages associated with undefined codes on the device. This is useful for debugging and identifying any unexpected or unknown codes that the device may receive during operation.
+  debug_log_undefined_messages: true #false
+  
+  # When enabled (set to true), this option logs messages associated with defined codes on the device. This helps in monitoring the behavior of the device by recording the activity related to known, expected codes.
+  debug_log_messages: false
+
+  # For half duplex RS485 board with DI, DE, RE, and RO pins, you have to control read/write with control pin
+  # see https://microcontrollerslab.com/rs485-serial-communication-esp32-esp8266-tutorial/ for wiring
+  #flow_control_pin: GPIO4
+
+  # Capabilities: Define which features your AC system supports.
+  # - fan_modes is enabled by default (fan speed controls will be shown in HA)
+  # - vertical_swing and horizontal_swing are disabled by default
+  # - turbo_mode is enabled by default; set it to false if your unit has no Turbo fan speed
+  # - fan_mode_medium (default false) names the middle speed "medium" instead of "middle",
+  #   so Home Assistant lists auto, low, medium, high (with "middle" it shows after "high")
+  # You can set these globally here, or override per indoor unit under `devices:`
+  capabilities:
+    fan_modes: true
+    turbo_mode: true
+    fan_mode_medium: true
+    vertical_swing: true
+    horizontal_swing: true
+    # Presets define special AC modes like Windfree, Eco, and so on. 
+    # The following modes are available: sleep, quiet, fast, longreach, windfree, eco.
+    # Note: the "quiet" preset (0x4060 = 2) is not the silence mode of Samsung wired controllers;
+    # for that use the per-device silence_mode switch (NASA only).
+    presets: 
+      # Short version - a quick and simple way to enable presets.
+      quiet: true
+      # Long version - allows customization, including localized names and control over enabling the presets.
+      fast:
+        name: "Fast cooling"
+        enabled: true
+
+  devices:
+    # Skip everything below on the first run! Wait a minute, watch your ESPHome logs until you see the "Discovered devices:" section and you see some addresses:
+    # For NASA devices it looks like this (with 1 outdoor device and 4 indoor devices): 
+    #   Outdoor: 10.00.00
+    #   Indoor:  20.00.00, 20.00.01, 20.00.02, 20.00.03
+    # For NonNASA devices it looks like this (with 2 indoor devices): 
+    #   Indoor:  00, 01
+    # You need these addresses for the the sections below. If you see only a "-" then you should visit the troubleshooting section in the readme. 
+
+    # Repeat everything below for each indoor device address you see in your logs
+    - address: "20.00.00" # Indoor device address 
+      # Each property below is optional (climate, room_temperature etc.) - you can delete those which you dont need.
+      # For the names we suggest to choose a combination of room name and the thing it controls. 
+
+      # Optional: show Samsung Auto as HA Heat/Cool (allows setting target temp in HA UI)
+      map_auto_to_heat_cool: false
+
+      # Configures/overrides the capabilities for this device.      
+      # Look above for all options.
+      capabilities:
+        horizontal_swing: false # This device have no h swing. 
+
+      # Creates climate control in Home Assistant. A climate control combines multiple of the controls below (like temperature, mode etc.)
+      climate:
+        name: "Shop climate"
+
+      # The controls directly below are all included in the climate control. Its adviced to only add the climate control and skip the extra controls.
+      room_temperature:
+        name: "Shop temperature"
+      target_temperature:
+        name: "Shop target temperature"
+      power:
+        name: "Shop power"
+      mode:
+        name: "Shop mode"
+
+      #Add automatic_cleaning mode for Samsung AC NASA
+            #- Added the "automatic_cleaning" feature to the Samsung AC integration.
+            #- This mode ensures hygienic drying of all moisture in the indoor unit after the cooling process is completed.
+      automatic_cleaning:
+        name: "Shop automatic clean"
+
+      # NASA only: on while the unit asks for the filter to be cleaned (0x4027), like the filter
+      # icon on Samsung wired controllers. Cleared by filter_reset below.
+      filter_warning:
+        name: "Shop filter warning"
+
+      # NASA only: on while the unit is defrosting (0x402E).
+      defrosting:
+        name: "Shop defrosting"
+
+      # NASA only: momentary action that sends the filter-clean reset command (0x4025).
+      filter_reset:
+        name: "Reset shop filter"
+
+      # NASA only: silence mode of the indoor unit (0x4046, NASA_CONTROL_SILENCE). This is what the Quiet
+      # button on Samsung wired controllers uses; it is reported when changed there and can be combined
+      # with presets. Not the same as the "quiet" preset above (0x4060 = 2).
+      silence_mode:
+        name: "Shop silence mode"
+
+      # Optional NASA indoor display control: ON = illuminated, OFF = dark (0x4016).
+      # Remove this block to disable all display-related commands and reads.
+      # No automatic display manipulation is performed when the AC powers on.
+      # Optional refresh button reads the current display state after an IR remote or
+      # SmartThings change; it does not change the light or poll periodically.
+      # Uncomment the entire block to enable display control and manual refresh.
+      # See docs_src/wiki/Display-Light.md for compatibility and state limitations.
+      display_light:
+        name: "Shop display"
+        state_valid:
+          name: "Shop display state valid"
+        refresh:
+          name: "Refresh shop light"
+
+      # If your AC sits near or inside the ceiling, the reported room temperature is often a little bit heigher then whats 
+      # measured below. This property can be used to correct that value.
+      #room_temperature_offset: -1.4
+
+      # EVA (Evaporator) temperatures - measures refrigerant temperatures at the indoor unit
+      # These sensors help monitor system performance and diagnose issues
+      # Supported on both NASA and Non-NASA devices
+      indoor_eva_in_temperature:
+        name: "Shop EVA In temperature"
+      indoor_eva_out_temperature:
+        name: "Shop EVA Out temperature"
+
+      # Only supported on NASA devices
+      room_humidity:
+        name: "Shop humidity"
+      
+      # Custom sensors can be used to expose additional Samsung bus messages.
+      # Use debug_log_messages or debug MQTT output to discover the message number for your device.
+      # The message numbers below are examples only and should be replaced with values from your own bus.
+      # By default, custom_sensor creates a numeric sensor.
+    #custom_sensor:
+    #    - name: "Shop custom value"
+    #      message: 0x1234
+
+        # NASA only: filter warning message (0x4027), exposed through the
+        # existing generic binary custom sensor functionality.
+    # - name: "Shop filter warning"
+    #      message: 0x4027
+    #      type: binary
+    #      device_class: problem
+    #      entity_category: diagnostic
+
+        # Set type: binary to expose a bus message as a binary_sensor.
+        # Binary custom sensors publish false when the decoded value is 0,
+        # and true when the decoded value is any non-zero value.
+    #    - name: "Shop custom binary flag"
+    #       message: 0x4087
+    #       type: binary
+    #      device_class: heat
+    #      entity_category: diagnostic
+      
+    - address: "10.00.00" # Outdoor device address as the following components are dependent on an outdoor unit.
+      # This sensor captures and monitors specific error codes returned by the HVAC system.
+      # When an error occurs, the sensor detects the error code and updates its value accordingly.
+      # Additionally, by using the blueprint available at https://github.com/omerfaruk-aran/esphome_samsung_ac_blueprint,
+      # you can automatically send detailed error messages to your mobile devices based on the captured error codes.
+      error_code:
+        name: error_code
+
+       # Outdoor operation mode text sensor
+      outdoor_operation_odu_mode:
+        name: "ODU Mode"  # Displays the operational mode of the outdoor unit
+
+      # Outdoor operation heat/cool mode text sensor
+      outdoor_operation_heatcool:
+        name: "ODU Heat or Cool"  # Displays whether the outdoor unit is in heating or cooling mode
+
+      # This sensor measures the instantaneous power consumption of the outdoor unit in Watts.
+      # The captured value represents the current power draw of the outdoor HVAC components, helping track energy usage patterns.
+      outdoor_instantaneous_power:
+        name: "Outdoor Instantaneous Power"
+
+      # This sensor records the cumulative energy consumption of the outdoor unit in kWh.
+      # It calculates the total energy consumed over time, allowing users to monitor and analyze energy efficiency.
+      outdoor_cumulative_energy:
+       name: "Outdoor Cumulative Energy"
+
+      # This sensor measures the current drawn by the outdoor unit in Amperes.
+      # Monitoring current values helps identify electrical irregularities and ensure safe power levels in the system.
+      outdoor_current:
+        name: "Outdoor Current"
+
+      # This sensor tracks the voltage supplied to the outdoor unit in Volts.
+      # Consistent voltage readings indicate stable power delivery, while deviations can help detect electrical issues in the system.
+      outdoor_voltage:
+        name: "Outdoor Voltage"
+        
+      outdoor_temperature: # Should be used with outdoor device address
+        name: "Outdoor temperature"
